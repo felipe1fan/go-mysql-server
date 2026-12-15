@@ -456,6 +456,23 @@ type OrdinalIndex interface {
 	OrdinalLookup(ctx *Context, ordinal uint64) (IndexLookup, error)
 }
 
+// OrdinalRange is a half-open [Start, Stop) span of 0-based ordinal positions
+// in index order.
+type OrdinalRange struct {
+	Start uint64
+	Stop  uint64
+}
+
+// OrdinalRangeIndex extends [OrdinalIndex] for indexes that can map an
+// [IndexLookup] to exact, disjoint half-open [Start, Stop) ordinal spans.
+type OrdinalRangeIndex interface {
+	OrdinalIndex
+	// OrdinalRanges returns the exact, disjoint half-open [Start, Stop)
+	// ordinal spans covered by |lookup|. It reports ok == false when |lookup|
+	// cannot be represented as exact ordinal spans in the index's current state.
+	OrdinalRanges(ctx *Context, lookup IndexLookup) (ranges []OrdinalRange, ok bool, err error)
+}
+
 // NullsNotDistinctIndex is a unique Index that may treat NULLs as equal to each other when enforcing uniqueness.
 type NullsNotDistinctIndex interface {
 	Index

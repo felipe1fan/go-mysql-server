@@ -333,6 +333,7 @@ func (idx *Index) Reversible(ctx *sql.Context) bool {
 }
 
 var _ sql.OrdinalIndex = (*Index)(nil)
+var _ sql.OrdinalRangeIndex = (*Index)(nil)
 
 // OrdinalCount implements [sql.OrdinalIndex].
 func (idx *Index) OrdinalCount(ctx *sql.Context) (uint64, bool, error) {
@@ -353,6 +354,71 @@ func (idx *Index) OrdinalLookup(_ *sql.Context, ordinal uint64) (sql.IndexLookup
 		Ordinal:         ordinal,
 		IsOrdinalLookup: true,
 	}, nil
+}
+
+// OrdinalRanges implements [sql.OrdinalRangeIndex].
+func (idx *Index) OrdinalRanges(ctx *sql.Context, lookup sql.IndexLookup) ([]sql.OrdinalRange, bool, error) {
+	if idx.Tbl == nil || idx.IsSpatial() || idx.IsFullText() || idx.IsVector() {
+		return nil, false, nil
+	}
+	lookupRanges, ok := lookup.Ranges.(sql.MySQLRangeCollection)
+	if !ok {
+		return nil, false, nil
+	}
+	filter, err := idx.rangeFilterExpr(ctx, lookupRanges...)
+	if err != nil {
+		return nil, false, err
+	}
+
+	data := idx.Tbl.sessionTableData(ctx)
+	var ranges []sql.OrdinalRange
+	addOrd := func(ord uint64) {
+		if n := len(ranges); n > 0 && ranges[n-1].Stop == ord {
+			ranges[n-1].Stop = ord + 1
+		} else {
+			ranges = append(ranges, sql.OrdinalRange{Start: ord, Stop: ord + 1})
+		}
+	}
+
+	if idx.Name == sql.PrimaryIndexID {
+		numColumns := len(data.schema.Schema)
+		virtualCols := data.virtualColIndexes()
+		var ord uint64
+		for _, key := range data.partitionKeys {
+			for _, raw := range data.partitions[string(key)] {
+				row := normalizeRowForRead(raw, numColumns, virtualCols)
+				matches, err := indexRowMatches(filter, row)
+				if err != nil {
+					return nil, false, err
+				}
+				if matches {
+					addOrd(ord)
+				}
+				ord++
+			}
+		}
+		return ranges, true, nil
+	}
+
+	indexRows, ok := data.secondaryIndexStorage[indexName(idx.Name)]
+	if !ok {
+		return nil, false, nil
+	}
+	indexFilter := adjustRangeScanFilterForIndexLookup(ctx, filter, idx)
+	for i, idxRow := range indexRows {
+		rowLoc := idxRow[len(idxRow)-1].(primaryRowLocation)
+		if len(data.partitions[rowLoc.partition]) <= rowLoc.idx {
+			continue
+		}
+		matches, err := indexRowMatches(indexFilter, idxRow[:len(idxRow)-1])
+		if err != nil {
+			return nil, false, err
+		}
+		if matches {
+			addOrd(uint64(i))
+		}
+	}
+	return ranges, true, nil
 }
 
 func (idx *Index) copy() *Index {

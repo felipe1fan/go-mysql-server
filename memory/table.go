@@ -340,6 +340,7 @@ type spatialRangePartitionIter struct {
 }
 
 type ordinalPartition struct {
+	index   *Index
 	ordinal uint64
 }
 
@@ -553,6 +554,19 @@ func (t *Table) PartitionRows(ctx *sql.Context, partition sql.Partition) (sql.Ro
 	if p, ok := partition.(ordinalPartition); ok {
 		numColumns := len(data.schema.Schema)
 		virtualCols := data.virtualColIndexes()
+		if p.index != nil && p.index.Name != sql.PrimaryIndexID {
+			indexRows := data.secondaryIndexStorage[indexName(p.index.Name)]
+			if p.ordinal >= uint64(len(indexRows)) {
+				return sql.RowsToRowIter(), nil
+			}
+			idxRow := indexRows[p.ordinal]
+			rowLoc := idxRow[len(idxRow)-1].(primaryRowLocation)
+			if len(data.partitions[rowLoc.partition]) <= rowLoc.idx {
+				return sql.RowsToRowIter(), nil
+			}
+			row := normalizeRowForRead(data.partitions[rowLoc.partition][rowLoc.idx], numColumns, virtualCols)
+			return sql.RowsToRowIter(projectRow(t.columns, row)), nil
+		}
 		rem := p.ordinal
 		for _, key := range data.partitionKeys {
 			partRows := data.partitions[string(key)]
@@ -1708,7 +1722,7 @@ func (t *IndexedTable) LookupPartitions(ctx *sql.Context, lookup sql.IndexLookup
 	memIdx := lookup.Index.(*Index)
 
 	if lookup.IsOrdinalLookup {
-		return sql.PartitionsToPartitionIter(ordinalPartition{ordinal: lookup.Ordinal}), nil
+		return sql.PartitionsToPartitionIter(ordinalPartition{index: memIdx, ordinal: lookup.Ordinal}), nil
 	}
 
 	if lookup.VectorOrderAndLimit.OrderBy != nil {

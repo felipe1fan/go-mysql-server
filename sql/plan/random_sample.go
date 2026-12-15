@@ -34,7 +34,8 @@ const (
 )
 
 // RandomSample draws up to Limit distinct rows uniformly at random from Index
-// on Table.
+// on Table. When Lookup.Index is non-nil, sampling is restricted to the exact
+// ordinal spans returned by [sql.OrdinalRangeIndex.OrdinalRanges] for Lookup.
 //
 // Execution seeks sampled ordinals directly when the sample size fits within
 // MaxSampleSize, and otherwise delegates to TopN using SortConditions.
@@ -42,6 +43,7 @@ type RandomSample struct {
 	UnaryNode
 	Table          sql.IndexAddressableTable
 	Index          sql.OrdinalIndex
+	Lookup         sql.IndexLookup
 	Limit          sql.Expression
 	SortConditions sql.SortConditions
 }
@@ -57,11 +59,13 @@ func NewRandomSample(
 	idx sql.OrdinalIndex,
 	limit sql.Expression,
 	sortConds sql.SortConditions,
+	lookup sql.IndexLookup,
 ) *RandomSample {
 	return &RandomSample{
 		UnaryNode:      UnaryNode{Child: tableNode},
 		Table:          tbl,
 		Index:          idx,
+		Lookup:         lookup,
 		Limit:          limit,
 		SortConditions: sortConds,
 	}
@@ -101,7 +105,11 @@ func (r *RandomSample) Resolved() bool {
 // String implements [sql.Node].
 func (r *RandomSample) String() string {
 	pr := sql.NewTreePrinter()
-	_ = pr.WriteNode("RandomSample(%s, %s, %s)", r.Child.(sql.TableNode).Name(), r.Index.ID(), r.Limit.String())
+	if r.Lookup.Index != nil {
+		_ = pr.WriteNode("RandomSample(%s, %s, %s, %s)", r.Child.(sql.TableNode).Name(), r.Index.ID(), r.Limit.String(), r.Lookup.Ranges.DebugString(nil))
+	} else {
+		_ = pr.WriteNode("RandomSample(%s, %s, %s)", r.Child.(sql.TableNode).Name(), r.Index.ID(), r.Limit.String())
+	}
 	return pr.String()
 }
 

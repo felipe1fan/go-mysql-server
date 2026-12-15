@@ -48,10 +48,31 @@ func (b *BaseBuilder) buildRandomSample(
 		return sql.RowsToRowIter(), nil
 	}
 
-	count, ok, err := n.Index.OrdinalCount(ctx)
-	if err != nil {
-		span.End()
-		return nil, err
+	var (
+		count  uint64
+		ranges []sql.OrdinalRange
+		ok     bool
+	)
+	if n.Lookup.Index != nil {
+		rangeIdx, isRange := n.Index.(sql.OrdinalRangeIndex)
+		if isRange {
+			ranges, ok, err = rangeIdx.OrdinalRanges(ctx, n.Lookup)
+			if err != nil {
+				span.End()
+				return nil, err
+			}
+			for _, r := range ranges {
+				if r.Stop > r.Start {
+					count += r.Stop - r.Start
+				}
+			}
+		}
+	} else {
+		count, ok, err = n.Index.OrdinalCount(ctx)
+		if err != nil {
+			span.End()
+			return nil, err
+		}
 	}
 
 	maxSize := plan.MaxSampleSize(ctx, count)
@@ -66,6 +87,9 @@ func (b *BaseBuilder) buildRandomSample(
 	}
 
 	ordinals := sampleOrdinals(count, sampleSize)
+	if n.Lookup.Index != nil {
+		mapOrdinalsToRanges(ordinals, ranges)
+	}
 	idxTbl := n.Table.IndexedAccess(ctx, sql.IndexLookup{Index: n.Index})
 	iter := &randomSampleIter{
 		idxTbl:   idxTbl,
@@ -73,6 +97,28 @@ func (b *BaseBuilder) buildRandomSample(
 		ordinals: ordinals,
 	}
 	return sql.NewSpanIter(span, iter), nil
+}
+
+// mapOrdinalsToRanges translates relative positions in [0, sum(Stop-Start))
+// into absolute index ordinals across disjoint |ranges| in place.
+func mapOrdinalsToRanges(ordinals []uint64, ranges []sql.OrdinalRange) {
+	if len(ranges) == 1 {
+		base := ranges[0].Start
+		for i := range ordinals {
+			ordinals[i] += base
+		}
+		return
+	}
+	for i, rel := range ordinals {
+		for _, r := range ranges {
+			span := r.Stop - r.Start
+			if rel < span {
+				ordinals[i] = r.Start + rel
+				break
+			}
+			rel -= span
+		}
+	}
 }
 
 type randomSampleIter struct {

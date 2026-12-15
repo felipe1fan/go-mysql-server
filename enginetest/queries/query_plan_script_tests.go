@@ -1522,6 +1522,8 @@ WHERE sub.region = 'West';`,
 			`CREATE TABLE rs_t0 (id BIGINT PRIMARY KEY, val VARCHAR(32))`,
 			`CREATE TABLE rs_keyless (id BIGINT, val VARCHAR(32))`,
 			`INSERT INTO rs_keyless VALUES (0, 'a'), (1, 'b'), (2, 'c')`,
+			`CREATE TABLE rs_sec (id BIGINT PRIMARY KEY, grp VARCHAR(16), val VARCHAR(32), INDEX idx_grp (grp))`,
+			`INSERT INTO rs_sec WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 199) SELECT n, IF(n < 100, 'a', 'b'), CONCAT('val-', n) FROM seq`,
 		},
 		Assertions: []ScriptTestAssertion{
 			{
@@ -1722,15 +1724,66 @@ WHERE sub.region = 'West';`,
 					"         ├─ cacheable: false\n" +
 					"         ├─ colSet: (4,5)\n" +
 					"         ├─ tableId: 2\n" +
+					"         └─ RandomSample(rs_tbl, PRIMARY, 5, [{(5, ∞)}])\n" +
+					"",
+			},
+			{
+				Query: `SELECT COUNT(DISTINCT id), MIN(id) > 5 FROM (SELECT id, val FROM rs_tbl WHERE id > 5 ORDER BY RAND() LIMIT 5) s`,
+				Expected: []sql.Row{
+					sql.Row{5, true},
+				},
+			},
+			{
+				Query: `SELECT COUNT(DISTINCT id), MIN(grp), MAX(grp) FROM (SELECT id, grp FROM rs_sec WHERE grp = 'a' ORDER BY RAND() LIMIT 5) s`,
+				Expected: []sql.Row{
+					sql.Row{5, "a", "a"},
+				},
+				ExpectedPlan: "Project\n" +
+					" ├─ columns: [count(distinct s.id):0!null->COUNT(DISTINCT id):0, min(s.grp):2->MIN(grp):0, max(s.grp):1->MAX(grp):0]\n" +
+					" └─ GroupBy\n" +
+					"     ├─ select: COUNT(DISTINCT s.id), MAX(s.grp:1), MIN(s.grp:1)\n" +
+					"     ├─ group: \n" +
+					"     └─ SubqueryAlias\n" +
+					"         ├─ name: s\n" +
+					"         ├─ outerVisibility: false\n" +
+					"         ├─ isLateral: false\n" +
+					"         ├─ cacheable: false\n" +
+					"         ├─ colSet: (5,6)\n" +
+					"         ├─ tableId: 2\n" +
+					"         └─ RandomSample(rs_sec, idx_grp, 5, [{[a, a]}])\n" +
+					"",
+			},
+			{
+				Query: `SELECT COUNT(DISTINCT id) FROM (SELECT id, val FROM rs_tbl WHERE id > 5 AND val != 'val-99' ORDER BY RAND() LIMIT 5) s`,
+				Expected: []sql.Row{
+					sql.Row{5},
+				},
+				ExpectedPlan: "Project\n" +
+					" ├─ columns: [count(distinct s.id):0!null->COUNT(DISTINCT id):0]\n" +
+					" └─ GroupBy\n" +
+					"     ├─ select: COUNT(DISTINCT s.id)\n" +
+					"     ├─ group: \n" +
+					"     └─ SubqueryAlias\n" +
+					"         ├─ name: s\n" +
+					"         ├─ outerVisibility: false\n" +
+					"         ├─ isLateral: false\n" +
+					"         ├─ cacheable: false\n" +
+					"         ├─ colSet: (4,5)\n" +
+					"         ├─ tableId: 2\n" +
 					"         └─ TopN(Limit: [5 (bigint)]; rand() ASC nullsFirst)\n" +
-					"             └─ IndexedTableAccess(rs_tbl)\n" +
-					"                 ├─ index: [rs_tbl.id]\n" +
-					"                 ├─ static: [{(5, ∞)}]\n" +
-					"                 ├─ colSet: (1,2)\n" +
-					"                 ├─ tableId: 1\n" +
-					"                 └─ Table\n" +
-					"                     ├─ name: rs_tbl\n" +
-					"                     └─ columns: [id val]\n" +
+					"             └─ Filter\n" +
+					"                 ├─ NOT\n" +
+					"                 │   └─ Eq\n" +
+					"                 │       ├─ rs_tbl.val:1\n" +
+					"                 │       └─ val-99 (longtext)\n" +
+					"                 └─ IndexedTableAccess(rs_tbl)\n" +
+					"                     ├─ index: [rs_tbl.id]\n" +
+					"                     ├─ static: [{(5, ∞)}]\n" +
+					"                     ├─ colSet: (1,2)\n" +
+					"                     ├─ tableId: 1\n" +
+					"                     └─ Table\n" +
+					"                         ├─ name: rs_tbl\n" +
+					"                         └─ columns: [id val]\n" +
 					"",
 			},
 			{
